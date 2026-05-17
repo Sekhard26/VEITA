@@ -1,0 +1,32 @@
+# VEITA - Voice Enabled Intelligent Task Automation System
+# Install all dependencies with:
+#   pip install -r requirements.txt
+
+# Core voice recognition
+SpeechRecognition>=3.10.0
+pyaudio>=0.2.13           # Microphone access (Windows: pip install pyaudio)
+                           # Linux: sudo apt install python3-pyaudio
+                           # Mac: brew install portaudio && pip install pyaudio
+
+# Text-to-speech
+pyttsx3>=2.90
+
+# KEY FIX: Noise reduction for busy environments
+noisereduce>=3.0.0        # Statistical noise reduction
+numpy>=1.24.0             # Required by noisereduce
+scipy>=1.10.0             # Required by noisereduce
+
+# AI / Machine Learning (already trained - needed to load .pkl files)
+scikit-learn>=1.3.0
+joblib>=1.3.0
+
+# File safety
+send2trash>=1.8.2
+
+# Optional: For even better offline recognition (heavy ~1GB download)
+# openai-whisper>=20231117
+
+# Web Server & WebSockets
+Flask>=3.0.0
+Flask-SocketIO>=5.3.6
+flask-cors>=4.0.0
