@@ -45,5 +45,5 @@ model.fit(X, intents)
 joblib.dump(tfidf, 'tfidf_vectorizer.pkl')
 joblib.dump(model, 'intent_model.pkl')
 
-print("✅ Advanced TF-IDF Vectorizer saved as tfidf_vectorizer.pkl")
-print("✅ Balanced Logistic Regression model saved as intent_model.pkl")
+print(" Advanced TF-IDF Vectorizer saved as tfidf_vectorizer.pkl")
+print(" Balanced Logistic Regression model saved as intent_model.pkl")

@@ -62,21 +62,39 @@ socketio = SocketIO(app, cors_allowed_origins="*")
 
 def speak(text: str, status: str = 'speaking', emotion: str = 'neutral'):
     print(f"\n  VEITA ▶  {text}  [Emotion: {emotion}]")
+    
+    # 1. Emit the status to lock the frontend microphone
     socketio.emit('veita_status', {'status': status, 'text': text})
+    
+    # 2. WAIT 0.5s to ensure the WebSocket reaches React and the mic actually turns off
+    time.sleep(0.5)
+    
+    # 3. NOW play the audio
     generate_and_play_audio(text, emotion)
     
-    # ── BUG 1 FIX: Prevent the mic from unlocking if VEITA is busy thinking ──
+    # 4. WAIT 0.5s after audio finishes to let any room echoes fade out
+    time.sleep(0.5)
+    
     if status not in ['shutting_down', 'thinking']: 
         socketio.emit('veita_status', {'status': 'idle'})
 
 def extract_filename(text: str, default="veita_note.txt") -> str:
     words = text.split()
+    
+    # Strategy 1: Look for explicit markers like "called" or "named"
     for i, w in enumerate(words):
         if w in ("called", "named", "name") and i + 1 < len(words):
             name = words[i + 1]
-            return name if "." in name else name + ".txt"
+            raw_name = name if "." in name else name + ".txt"
+            return os.path.basename(raw_name)
+            
+    # Strategy 2: Directly look for any word that has a file extension (like .txt or .pdf)
+    for w in words:
+        if "." in w and len(w) > 2:
+            return os.path.basename(w)
+            
+    # Strategy 3: Fallback if no specific name or extension was spoken
     return default
-
 try:
     import pygetwindow as gw
     WINDOW_FOCUS_AVAILABLE = True
@@ -87,12 +105,20 @@ def force_window_to_front(window_title_keyword):
     if not WINDOW_FOCUS_AVAILABLE:
         return
     try:
-        windows = gw.getWindowsWithTitle(window_title_keyword)
-        if windows:
-            win = windows[0]
-            if win.isMinimized:
-                win.restore()
-            win.activate()
+        windows = gw.getAllWindows()
+        for win in windows:
+            if window_title_keyword.lower() in win.title.lower():
+                if win.isMinimized:
+                    win.restore()
+                
+                # --- WINDOWS 11 ERROR 0 BYPASS ---
+                # Trick Windows into granting focus by simulating an Alt key press
+                try:
+                    win.activate()
+                except Exception:
+                    pyautogui.press('alt')
+                    win.activate()
+                return
     except Exception as e:
         print(f"  [FOCUS ERROR] Could not bring window to front: {e}")
 
@@ -101,19 +127,26 @@ def get_affirmation():
     return random.choice(affirmations)
 
 def search_user_directories(target_filename: str) -> str:
+    # 1. Search the SAFE_ZONE first (where the file was actually created)
+    if os.path.exists(os.path.join(SAFE_ZONE, target_filename)):
+        return os.path.join(SAFE_ZONE, target_filename)
+        
+    # 2. Fallback: Search general directories if not found in SAFE_ZONE
     user_home = os.path.expanduser("~")
     search_roots = [
         os.path.join(user_home, "OneDrive"),
         os.path.join(user_home, "Desktop"),
-        os.path.join(user_home, "Documents"),
-        os.path.join(user_home, "Downloads")
+        os.path.join(user_home, "Documents")
     ]
-    target_clean = target_filename.lower().replace(".txt", "").replace(".pdf", "").strip()
+    
+    target_clean = target_filename.lower().replace(".txt", "").strip()
+    
     for root_dir in search_roots:
         if not os.path.exists(root_dir): continue
         for root, dirs, files in os.walk(root_dir):
             for file in files:
-                if target_clean in file.lower(): return os.path.join(root, file)
+                if target_clean in file.lower(): 
+                    return os.path.join(root, file)
     return None
 
 def handle(intent: str, text: str):
@@ -138,11 +171,16 @@ def handle(intent: str, text: str):
             speak(f"{get_affirmation()} Opening the YouTube home page.")
             webbrowser.open("https://www.youtube.com")
             
-    elif intent in ("search", "google") or any(w in text for w in ("search for", "look up", "google")):
-        query = (text.replace("search for", "").replace("look up", "").replace("search", "").replace("google", "").strip())
+    elif intent in ("search", "google") or any(text.startswith(w) for w in ("search for ", "look up ", "search ", "google ")):
+        query = text
+        for trigger in ["search for ", "look up ", "search ", "google "]:
+            if query.startswith(trigger):
+                query = query[len(trigger):].strip()
+                break
+                
         if query:
             speak(f"Searching for {query}.")
-            webbrowser.open("https://www.google.com/search?q=" + query.replace(" ", "+"))
+            webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(query))
         else:
             speak("What exactly would you like me to look up, Sir?", emotion='apologetic')
 
@@ -154,69 +192,102 @@ def handle(intent: str, text: str):
     elif intent == "calculator":
         speak(f"{get_affirmation()} Launching calculator.")
         os.system("start calc" if os.name == "nt" else "gnome-calculator &")
+        time.sleep(1.5)
+        force_window_to_front("Calculator")
+        
     elif intent == "notepad":
         speak(f"{get_affirmation()} Opening Notepad.")
         os.system("start notepad" if os.name == "nt" else "gedit &")
+        time.sleep(1.5)
+        force_window_to_front("Notepad")
+        
     elif intent == "settings":
         speak(f"{get_affirmation()} Opening your system settings.")
         os.system("start ms-settings:" if os.name == "nt" else "gnome-control-center &")
+        time.sleep(1.5)
+        force_window_to_front("Settings")
+    
     elif intent == "whatsapp":
-        speak(f"{get_affirmation()} Opening WhatsApp.")
-        os.system("start whatsapp:" if os.name == "nt" else "open -a WhatsApp")
+        target_name = None
+        for name in WHATSAPP_CONTACTS:
+            if name.lower() in text.lower():
+                target_name = name
+                break
+                
+        if target_name:
+            msg = "Hello from VEITA."
+            if "saying" in text.lower():
+                msg = text.lower().split("saying")[-1].strip()
+                
+            number = "+" + WHATSAPP_CONTACTS[target_name].replace("+", "")
+            speak(f"{get_affirmation()} Preparing to message {target_name}. Please wait.", status='thinking')
+            try:
+                pywhatkit.sendwhatmsg_instantly(number, msg, wait_time=12, tab_close=True, close_time=3)
+                speak("Message dispatched successfully.")
+            except Exception as e:
+                speak("I encountered an error communicating with the WhatsApp portal.", emotion='apologetic')
+        else:
+            speak(f"{get_affirmation()} Opening WhatsApp.")
+            os.system("start whatsapp:" if os.name == "nt" else "open -a WhatsApp")
+
     elif intent == "camera":
         speak(f"{get_affirmation()} Starting the camera.")
         os.system("start microsoft.windows.camera:" if os.name == "nt" else "open -a Camera")
+        time.sleep(2)
+        force_window_to_front("Camera")
 
-    elif "create" in text and any(w in text for w in ("file", "note", "document")):
+    elif intent == "create_file" or ("create" in text and any(w in text for w in ("file", "note", "document"))):
         fname = extract_filename(text)
         path  = os.path.join(SAFE_ZONE, fname)
         with open(path, "w") as f:
             f.write(f"Created by VEITA on {datetime.datetime.now()}\n\n")
         speak(f"Created the file {fname} in your workspace.")
 
+    # Update the open_file block inside your handle() function:
     elif intent == "open_file" or ("open" in text and any(w in text for w in ("file", "document", "note"))):
-        clean_text = text.lower()
-        removal_phrases = ["open file named", "open file called", "open file", "open document", "open note", "find file", "search file", "open the file", "please", "open"]
-        for phrase in removal_phrases:
-            if phrase in clean_text:
-                clean_text = clean_text.replace(phrase, "").strip()
-                break 
-        for w in ["called", "named", "name"]:
-            clean_text = clean_text.replace(w, "").strip()
+        if ("that file" in text.lower() or text.lower() == "open that") and LAST_CREATED_FILE:
+            target = LAST_CREATED_FILE
+            speak(f"Opening the file we just created, {target}.")
+        else:
+            target = extract_filename(text, default="")
             
-        target_name = clean_text
-        if not target_name:
-            speak("What is the exact name of the file you would like me to locate, Sir?", emotion='apologetic')
+        if not target or target in [".txt", "file", "document", "note"]:
+            speak("Which file should I open?")
             return
             
-        speak(f"{get_affirmation()} Scanning local directories for '{target_name}'.", status='thinking')
-        found_path = search_user_directories(target_name)
-        
-        if found_path:
-            filename_display = os.path.basename(found_path)
-            speak(f"Target acquired. Opening {filename_display}.", emotion='excited')
-            try:
-                os.startfile(found_path) if os.name == "nt" else os.system(f"xdg-open '{found_path}' &")
-            except Exception as e:
-                speak("I located the file, but your operating system lacks a default application mapping to execute it.", emotion='apologetic')
+        found = search_user_directories(target)
+        if found:
+            speak(f"Opening {os.path.basename(found)}.")
+            # Use os.startfile for Windows to trigger the default application
+            os.startfile(found)
         else:
-            speak(f"I scanned your primary directories but could not locate an asset matching '{target_name}', Sir.", emotion='apologetic')    
+            speak(f"I couldn't locate {target} in your workspace or documents.")
 
+    elif intent == "delete_file" or (any(w in text for w in ("delete", "remove")) and any(w in text for w in ("file", "note"))):
+        # 1. Logic for "delete that file" shortcut
+        if "that file" in text.lower() or text.lower() == "delete that":
+            if LAST_CREATED_FILE:
+                fname = LAST_CREATED_FILE
+            else:
+                speak("Which file should I delete, Sir?", emotion='apologetic')
+                return
+        else:
+            fname = extract_filename(text)
+            
+        path  = os.path.join(SAFE_ZONE, fname)
+        if os.path.exists(path):
+            send2trash(path) if SEND2TRASH_AVAILABLE else os.remove(path)
+            speak(f"{fname} has been safely removed.", emotion='serious')
+            if fname == LAST_CREATED_FILE: LAST_CREATED_FILE = None # Clear memory
+        else:
+            speak(f"I couldn't locate {fname} to delete it, Sir.", emotion='apologetic')
+            
     elif intent in ("greeting", "hello", "hi"):
         h = datetime.datetime.now().hour
         g = "Good morning" if h < 12 else ("Good afternoon" if h < 17 else "Good evening")
         speak(f"{g}, Sir. Systems are fully online and ready.", emotion='cheerful')
 
-    elif any(w in text for w in ("delete", "remove")):
-        fname = extract_filename(text)
-        path  = os.path.join(SAFE_ZONE, fname)
-        if os.path.exists(path):
-            send2trash(path) if SEND2TRASH_AVAILABLE else os.remove(path)
-            speak(f"{fname} has been safely removed from your local disk.", emotion='serious')
-        else:
-            speak(f"I couldn't locate {fname} to delete it, Sir.", emotion='apologetic')
-
-    elif "list" in text and any(w in text for w in ("files", "folder", "workspace")):
+    elif intent == "list_files" or ("list" in text and any(w in text for w in ("files", "folder", "workspace"))):
         files = os.listdir(SAFE_ZONE)
         if files:
             speak(f"Your workspace currently holds {len(files)} file(s): {', '.join(files[:5])}.", emotion='neutral')
@@ -259,8 +330,10 @@ def process_command(command: str):
         clean_command = command.lower().strip()
 
         # ── PRIORITY 1: Hardware Bypass ──
-        capture_triggers = ["click picture", "take photo", "capture photo", "click a photo", "take a picture"]
-        if any(trigger in clean_command for trigger in capture_triggers):
+        action_words = ["take", "click", "capture", "snap"]
+        target_words = ["photo", "picture", "pic", "shot"]
+        
+        if any(a in clean_command for a in action_words) and any(t in clean_command for t in target_words):
             threading.Thread(target=execute_voice_capture, args=(speak,)).start()
             return
         
@@ -269,17 +342,15 @@ def process_command(command: str):
             handle("pause", clean_command)
             return
 
-        # ── PRIORITY 2: Keyword Intercept (BUG 3 FIX) ──
-        # Guarantees local apps like "open notepad" are caught before web searches
+        # ── PRIORITY 2: Keyword Intercept ──
         forced_intent = check_keywords(command)
         if forced_intent:
             handle(forced_intent, command)
             return
 
-        # ── PRIORITY 3: Dynamic Web Extractor (BUG 2 FIX) ──
+        # ── PRIORITY 3: Dynamic Web Extractor ──
         if clean_command.startswith("open "):
             target = clean_command.replace("open ", "").strip()
-            # It's a website if it has a domain OR if it's a single word with no spaces
             if "." in target or " " not in target:
                 url = target if "." in target else f"{target}.com"
                 if not url.startswith("http"):
@@ -333,6 +404,6 @@ def handle_user_command(data):
 
 if __name__ == "__main__":
     print("\n" + "=" * 55)
-    print("   VEITA Hybrid Core Server Online")
+    print("   VEITA Hybrid Core Server Online (Localhost Only)")
     print("=" * 55)
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False, allow_unsafe_werkzeug=True)
+    socketio.run(app, host='127.0.0.1', port=5000, debug=False, allow_unsafe_werkzeug=True)
