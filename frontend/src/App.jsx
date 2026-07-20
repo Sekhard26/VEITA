@@ -11,6 +11,7 @@ import './index.css';
 // Establish connection to the local Python backend core
 const socket = io('http://localhost:5000');
 
+
 function App() {
   const [status, setStatus] = useState('idle');
   const [messages, setMessages] = useState([]);
